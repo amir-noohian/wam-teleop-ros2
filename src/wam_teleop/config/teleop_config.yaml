@@ -1,0 +1,24 @@
+sync_mapping:
+  scales:  [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  offsets: [0, 0.0,  0.0,  0.0, 0, 0, 0]
+
+leader:
+  sync_pos: [0.0, -1.7, 0.0, 2.97, 0.0, 0.0, 0.0] 
+  vertical: false
+
+follower:
+  sync_pos: [0.0, -1.7, 0.0, 2.97, 0.0, 0.0, 0.0] 
+  vertical: false
+
+gripper:
+  usable: true
+  driver: robotiq
+  joystick: "/dev/input/js0"
+  # SLAX USB serial adapter for the follower's Robotiq.
+  device: "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"
+  baud: 115200
+  slave_id: 9
+  open_position: 0
+  close_position: 255
+  speed: 64
+  force: 32

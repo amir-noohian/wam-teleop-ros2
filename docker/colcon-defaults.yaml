@@ -1,0 +1,19 @@
+"":
+  log-base: /wam-teleop-ros2/log
+
+build:
+  base-paths:
+    - /wam-teleop-ros2/src
+  build-base: /wam-teleop-ros2/build
+  install-base: /wam-teleop-ros2/install
+  merge-install: true
+
+test:
+  base-paths:
+    - /wam-teleop-ros2/src
+  build-base: /wam-teleop-ros2/build
+  install-base: /wam-teleop-ros2/install
+  merge-install: true
+
+test-result:
+  test-result-base: /wam-teleop-ros2/build

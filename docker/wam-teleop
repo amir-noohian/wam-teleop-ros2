@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -e
+
+source /opt/ros/humble/setup.bash
+workspace=/wam-teleop-ros2
+overlay="$workspace/install/setup.bash"
+if [ -f "$overlay" ]; then
+    source "$overlay"
+fi
+
+case "${1:-}" in
+    leader|follower)
+        role="$1"
+        shift
+        if [ ! -f "$overlay" ]; then
+            printf '%s\n' 'Build the mounted workspace inside this container with colcon build.' >&2
+            exit 1
+        fi
+        source "$workspace/src/wam_teleop/scripts/setup_${role}.sh"
+        exec ros2 run wam_teleop "$role" "$@"
+        ;;
+    *)
+        exec "$@"
+        ;;
+esac
