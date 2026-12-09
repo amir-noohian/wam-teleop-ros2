@@ -49,7 +49,7 @@ bool GripperJoystick::connect() {
             l1_seen = l2_seen = false;
             state = {};
             waiting_reported = false;
-            std::cout << "Gripper joystick connected: " << path << " (L1 open, L2 close)\n";
+            std::cout << "Gripper joystick connected: " << path << '\n';
             return true;
         }
     }

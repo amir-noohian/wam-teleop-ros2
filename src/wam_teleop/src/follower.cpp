@@ -200,9 +200,7 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
                 printf("Current joint position unavailable.\n");
                 break;
             }
-            if ((current - *start).cwiseAbs().maxCoeff() > 0.001) {
-                wam.moveTo(current, *start, true, std::min(0.5, config.policy.max_speed_rad_s), 0.5);
-            }
+            wam.moveTo(*start, true);
             printf("At the policy start pose. Press 'p' to run the policy.\n");
             break;
         }
@@ -233,10 +231,12 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
                 printf("Measured follower position is outside the configured policy joint limits.\n");
                 break;
             case PolicyArmResult::away_from_start:
-                printf("Follower is more than 0.03 rad from the start on at least one joint. Press 'g'.\n");
+                printf("Follower is more than %g rad from the start on at least one joint. Press 'g'.\n",
+                       config.policy.start_position_tolerance_rad);
                 break;
             case PolicyArmResult::moving:
-                printf("A joint is moving faster than 0.05 rad/s. Let the arm settle and press 'p' again.\n");
+                printf("A joint is moving faster than %g rad/s. Let the arm settle and press 'p' again.\n",
+                       config.policy.start_velocity_tolerance_rad_s);
                 break;
             }
             break;
@@ -245,6 +245,24 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
             if (follower.disarmPolicy()) {
                 printf("Policy disarmed. Holding the current joint position.\n");
             }
+            break;
+
+        case 'h':
+            if (!follower.policyEnabled()) {
+                printf("The home command is available in follower policy mode.\n");
+                break;
+            }
+            if (pm.getSafetyModule()->getMode() != SafetyModule::ACTIVE) {
+                printf("Set the pendant to Active before moving home.\n");
+                break;
+            }
+            follower.disarmPolicy();
+            if (!wam.getJointPositions().allFinite()) {
+                printf("Current joint position unavailable.\n");
+                break;
+            }
+            wam.moveHome();
+            printf("Home move complete.\n");
             break;
 
         case 't':
@@ -311,6 +329,7 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
                 printf("    'g' move to the policy start pose\n");
                 printf("    'p' arm and run the policy\n");
                 printf("    's' disarm and hold position\n");
+                printf("    'h' disarm and move to the Barrett home pose\n");
             } else {
                 printf("    'l'  start/stop teleop linking. press enter for both robots after they are in linking position\n");
             }

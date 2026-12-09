@@ -86,6 +86,19 @@ Episodes go under `src/wam_teleop/episodes/` by default when you launch the reco
 
 Camera recording is optional. Add `--camera-topic /camera/image_raw/compressed` if a ROS camera node is already publishing JPEG `sensor_msgs/msg/CompressedImage` messages. The recorder saves images and a `frames.csv` index with the camera stamp and recorder-relative receive time.
 
+### Use the FLIR camera inside Docker
+
+Connect the USB camera before creating the container with `docker/start.sh`. The launcher mounts the host Spinnaker SDK from `/opt/spinnaker` read-only and passes through the connected FLIR USB devices. Set `WAM_SPINNAKER_DIR` if the SDK is installed elsewhere. Use `WAM_CONTAINER_NAME=wam-teleop-ros2-camera ./docker/start.sh` to create a second container alongside an existing one.
+
+Build and source the package inside the camera-enabled container. Then run this from the workspace root in a Docker shell:
+
+```bash
+ros2 run wam_teleop flir_capture --list
+ros2 run wam_teleop flir_capture auto | python3 src/wam_teleop/scripts/publish_flir.py
+```
+
+Start the recorder in another Docker shell with `--camera-topic /camera/image_raw/compressed`. Use the same `ROS_DOMAIN_ID` and `ROS_LOCALHOST_ONLY` settings for the camera, recorder, and arm nodes. For two demonstrations, use the assigned joystick button to start and save the first episode, then repeat to save the second. If a USB reconnect changes the camera's device path, create a container with the updated mapping.
+
 ## Plot and replay a saved episode
 
 From the workspace root on the host or in Docker, run:
@@ -126,9 +139,11 @@ cd src/wam_teleop
 ROS_LOCALHOST_ONLY=1 python3 -m policy.run_policy episodes/EPISODE_ID/follower_dmp.npz
 ```
 
-With the pendant Active, enter `g` in the follower terminal to move to the recorded start pose. Once that move completes, enter `p` to arm and start the rollout. Enter `s` to disarm and hold position. This mode uses the follower alone.
+With the pendant Active, enter `g` in the follower terminal to move to the recorded start pose using Barrett's default motion settings. Once that move completes, enter `p` to arm and start the rollout. Enter `s` to disarm and hold position or `h` to disarm and move to Barrett's configured home pose. This mode uses the follower alone.
 
-Python evaluates the DMP at 100 Hz and executes at one-quarter demonstration speed by default. The follower interpolates joint targets in the nominal 500 Hz control loop. It disarms and holds if targets time out or exceed the configured joint and tracking limits. The `policy` section of `teleop_config.yaml` configures the C++ limits. The policy controls the arm joints; the gripper can be set before starting the rollout.
+Python evaluates the DMP at 100 Hz and executes at one-quarter demonstration speed by default. The follower interpolates joint targets in the nominal 500 Hz control loop. It disarms and holds if targets time out or exceed the configured joint and tracking limits.
+
+The `policy` section of `teleop_config.yaml` holds the follower safety limits, arming tolerances, and Python runner defaults. Python reads the package config or the config under `TELEOP_CONFIG_DIR` when set. Pass `--config` to select a file explicitly. The `--rate` and `--speed` options override the YAML defaults for one run. Restart the follower and runner to load edits. The policy controls the arm joints, and the gripper can be set before starting the rollout.
 
 ## Compare communication workers
 

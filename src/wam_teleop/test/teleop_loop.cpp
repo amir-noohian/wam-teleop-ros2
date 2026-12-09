@@ -98,10 +98,19 @@ void testPolicy(SimulatedArm& slax, Follower<7>& follower) {
     }
     waitFor([&] { return follower.policyStartPosition().has_value(); },
         [&] { send(0, 0.40); }, "No advertised start pose reached the follower");
-    slax.velocity.setValue(jv_type(0.08));
+    jp_type joints(0.0);
+    joints[1] = 0.425;
+    slax.position.setValue(joints);
+    tick();
+    if (follower.armPolicy() != PolicyArmResult::away_from_start) {
+        throw std::runtime_error("Follower ignored the configured start position tolerance");
+    }
+    joints[1] = 0.40;
+    slax.position.setValue(joints);
+    slax.velocity.setValue(jv_type(0.04));
     tick();
     if (follower.armPolicy() != PolicyArmResult::moving) {
-        throw std::runtime_error("Follower armed while moving");
+        throw std::runtime_error("Follower ignored the configured start velocity tolerance");
     }
     slax.velocity.setValue(jv_type(0.0));
     tick();
@@ -145,6 +154,8 @@ int main(int argc, char** argv) {
     config.sync_mapping.offsets.assign(7, 0.0);
     config.sync_mapping.scales[1] = 2.0;
     config.sync_mapping.offsets[1] = 0.1;
+    config.policy.start_position_tolerance_rad = 0.02;
+    config.policy.start_velocity_tolerance_rad_s = 0.03;
 
     SimulatedArm zeus(0.10), slax(0.40);
     Follower<7> follower(&slax.controller, nullptr, config);

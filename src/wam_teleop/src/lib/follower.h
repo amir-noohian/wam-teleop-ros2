@@ -109,10 +109,10 @@ public:
         if (!policyPositionAllowed(joints.data())) {
             return PolicyArmResult::outside_limits;
         }
-        if ((joints - *start).cwiseAbs().maxCoeff() > 0.03) {
+        if ((joints - *start).cwiseAbs().maxCoeff() > policy_config.start_position_tolerance_rad) {
             return PolicyArmResult::away_from_start;
         }
-        if (velocity.cwiseAbs().maxCoeff() > 0.05) {
+        if (velocity.cwiseAbs().maxCoeff() > policy_config.start_velocity_tolerance_rad_s) {
             return PolicyArmResult::moving;
         }
         theirJp = joints;
@@ -299,12 +299,10 @@ private:
             if (command != GripperCommand::idle &&
                 (command != last_command || state.valid != last_feedback.valid ||
                  state.fault != last_feedback.fault)) {
-                std::cout << "Gripper: received "
-                          << (command == GripperCommand::open ? "open" : "close");
-                if (state.valid) {
-                    std::cout << ", Robotiq fault " << state.fault << '\n';
-                } else {
-                    std::cout << ", Robotiq status unavailable\n";
+                if (!state.valid) {
+                    std::cerr << "Robotiq status unavailable\n";
+                } else if (state.fault != 0) {
+                    std::cerr << "Robotiq fault " << state.fault << '\n';
                 }
             }
             last_command = command;

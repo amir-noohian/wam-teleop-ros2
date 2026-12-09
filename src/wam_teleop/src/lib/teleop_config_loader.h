@@ -34,6 +34,8 @@ struct PolicyConfig {
     int timeout_ms = 100;
     double max_speed_rad_s = 0.5;
     double max_error_rad = 0.15;
+    double start_position_tolerance_rad = 0.03;
+    double start_velocity_tolerance_rad_s = 0.05;
     std::array<double, 7> min_joint_rad{{-2.6, -2.0, -2.8, -0.9, -4.76, -1.6, -3.0}};
     std::array<double, 7> max_joint_rad{{ 2.6,  2.0,  2.8,  3.1,  1.24,  1.6,  3.0}};
 };
@@ -105,10 +107,15 @@ template<> struct convert<TeleopConfig> {
             p.timeout_ms = policy["timeout_ms"].as<int>(p.timeout_ms);
             p.max_speed_rad_s = policy["max_speed_rad_s"].as<double>(p.max_speed_rad_s);
             p.max_error_rad = policy["max_error_rad"].as<double>(p.max_error_rad);
+            p.start_position_tolerance_rad = policy["start_position_tolerance_rad"].as<double>(
+                p.start_position_tolerance_rad);
+            p.start_velocity_tolerance_rad_s = policy["start_velocity_tolerance_rad_s"].as<double>(
+                p.start_velocity_tolerance_rad_s);
             p.min_joint_rad = policy["min_joint_rad"].as<std::array<double, 7>>(p.min_joint_rad);
             p.max_joint_rad = policy["max_joint_rad"].as<std::array<double, 7>>(p.max_joint_rad);
-            if (p.timeout_ms <= 0 || !std::isfinite(p.max_speed_rad_s) || p.max_speed_rad_s <= 0 ||
-                !std::isfinite(p.max_error_rad) || p.max_error_rad <= 0) {
+            const auto positive = [](double value) { return std::isfinite(value) && value > 0; };
+            if (p.timeout_ms <= 0 || !positive(p.max_speed_rad_s) || !positive(p.max_error_rad) ||
+                !positive(p.start_position_tolerance_rad) || !positive(p.start_velocity_tolerance_rad_s)) {
                 return false;
             }
             for (size_t joint = 0; joint < p.min_joint_rad.size(); ++joint) {

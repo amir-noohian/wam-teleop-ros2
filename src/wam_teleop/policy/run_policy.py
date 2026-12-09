@@ -2,12 +2,14 @@
 
 import argparse
 from contextlib import suppress
+import os
 from pathlib import Path
 import sys
 import time
 
 import numpy as np
 import rclpy
+import yaml
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.qos import QoSProfile, QoSReliabilityPolicy
@@ -18,14 +20,12 @@ from wam_teleop.msg import PolicyState, PolicyTarget
 from .dmp import DMP, Rollout
 
 
-STATE_TIMEOUT_NS = 100_000_000
-
-
 class PolicyRunner:
-    def __init__(self, node, model, rate, speed):
+    def __init__(self, node, model, rate, speed, state_timeout_ns):
         self.node = node
         self.model = model
         self.duration = model.duration / speed
+        self.state_timeout_ns = state_timeout_ns
         self.state = None
         self.session = 0
         self.seen_disarmed = False
@@ -48,7 +48,7 @@ class PolicyRunner:
 
     def step(self):
         state = self.state
-        if state is None or not 0 <= time.monotonic_ns() - state.sample_time_ns < STATE_TIMEOUT_NS:
+        if state is None or not 0 <= time.monotonic_ns() - state.sample_time_ns < self.state_timeout_ns:
             if self.rollout is not None:
                 self.node.get_logger().warn("Follower state timed out. Arm a new run to continue.")
                 self.rollout = None
@@ -80,7 +80,7 @@ class PolicyRunner:
             self.publish(state, self.model.start)
         elif self.rollout is not None:
             dt_ns = state.sample_time_ns - self.last_sent_ns
-            if dt_ns >= STATE_TIMEOUT_NS:
+            if dt_ns >= self.state_timeout_ns:
                 self.node.get_logger().warn("Follower state gap. Arm a new run to continue.")
                 self.rollout = None
                 return
@@ -93,11 +93,23 @@ class PolicyRunner:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
-    parser.add_argument("--rate", type=float, default=100, help="policy update rate in Hz")
-    parser.add_argument("--speed", type=float, default=0.25, help="speed relative to the demonstration")
+    config_dir = Path(os.environ.get("TELEOP_CONFIG_DIR") or Path(__file__).resolve().parents[1] / "config")
+    parser.add_argument("--config", type=Path, default=config_dir / "teleop_config.yaml", help="policy YAML file")
+    parser.add_argument("--rate", type=float, help="override the configured policy update rate in Hz")
+    parser.add_argument("--speed", type=float, help="override the configured speed relative to the demonstration")
     args = parser.parse_args(remove_ros_args(sys.argv)[1:])
-    if not 20 <= args.rate <= 500 or not 0 < args.speed <= 1:
-        parser.error("expected a rate of 20–500 Hz and speed in (0, 1]")
+    try:
+        config = yaml.safe_load(args.config.read_text())
+        policy = config.get("policy", {}) if isinstance(config, dict) else None
+        if not isinstance(policy, dict):
+            raise ValueError("expected a policy mapping")
+        rate = args.rate if args.rate is not None else float(policy.get("rate_hz", 100))
+        speed = args.speed if args.speed is not None else float(policy.get("speed_scale", 0.25))
+        state_timeout_ns = round(float(policy.get("state_timeout_ms", 100)) * 1_000_000)
+        if not 20 <= rate <= 500 or not 0 < speed <= 1 or state_timeout_ns <= 0:
+            raise ValueError("expected a rate of 20–500 Hz, speed in (0, 1], and a positive state timeout")
+    except (OSError, ValueError, TypeError, OverflowError, yaml.YAMLError) as error:
+        parser.exit(1, f"Invalid policy configuration in {args.config}: {error}\n")
     try:
         model = DMP.load(args.model)
     except (OSError, ValueError, KeyError, TypeError) as error:
@@ -106,7 +118,7 @@ def main():
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("dmp_policy", namespace="/wam")
     try:
-        runner = PolicyRunner(node, model, args.rate, args.speed)
+        runner = PolicyRunner(node, model, rate, speed, state_timeout_ns)
         runner.node.get_logger().info("Waiting for follower policy state. Use 'g', then 'p' on the follower.")
         with suppress(KeyboardInterrupt, ExternalShutdownException):
             rclpy.spin(node)

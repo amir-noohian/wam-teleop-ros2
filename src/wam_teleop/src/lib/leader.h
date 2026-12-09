@@ -146,7 +146,6 @@ private:
                 released = false;
                 if (buttons.l1 != buttons.l2) {
                     gripper_target.store(buttons.l1 ? -1.0 : 1.0);
-                    std::cout << (buttons.l1 ? "Gripper: L1 open" : "Gripper: L2 close") << '\n';
                 }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
