@@ -72,6 +72,75 @@ The streams use best-effort delivery and keep the latest sample. Joint positions
 docker exec -it wam-teleop-ros2 wam-teleop ros2 topic echo /wam/follower/state --qos-reliability best_effort
 ```
 
+## Record a demonstration
+
+Rebuild the package so `record_episode` is available. With the arm nodes publishing, run this in a third terminal.
+
+```bash
+docker exec -it wam-teleop-ros2 wam-teleop ros2 run wam_teleop record_episode --task pick_and_place
+```
+
+Press an unused joystick button once to assign it, then press it again to start recording. The next press stops and saves the episode. L1 and L2 are reserved for the gripper. Pass `--record-button` with the printed button index to skip assignment on later runs. Use `--joystick` for a different device path or `--duration 10` for a timed capture without a joystick. Ctrl+C saves the active episode and exits.
+
+Episodes go under `src/wam_teleop/episodes/` by default when you launch the recorder from the workspace root. Pass `--output` to choose another directory. `state.csv` contains the follower’s joint state, tool pose, and gripper feedback, and its `t_ns` and `follower_jp_*` columns work with the DMP trainer in `wam-teleop-data`. `leader.csv` contains the leader’s state and gripper commands. Each arm’s `t_ns` is relative to its first recorded sample. Use `receive_t_ns` for a common recorder timeline or match the follower’s `echoed_sample_time_ns` to the leader’s `sample_time_ns` to identify an exact peer sample when both were captured.
+
+Camera recording is optional. Add `--camera-topic /camera/image_raw/compressed` if a ROS camera node is already publishing JPEG `sensor_msgs/msg/CompressedImage` messages. The recorder saves images and a `frames.csv` index with the camera stamp and recorder-relative receive time.
+
+## Plot and replay a saved episode
+
+From the workspace root on the host or in Docker, run:
+
+```bash
+python3 src/wam_teleop/visualizer/view.py
+```
+
+Open [localhost:8766](http://127.0.0.1:8766) in your browser. The viewer opens the latest saved episode and plots leader and follower joint position or velocity and the follower's gripper data on the recorder's shared time axis. Use the playback controls to scrub through the samples and view camera frames when present.
+
+Pass an episode directory to open a specific recording. Use `--port 8767` if another viewer is using 8766. If you're viewing the workspace through remote VS Code, forward the viewer's port in the Ports panel.
+
+## Train a follower DMP
+
+From the workspace root in Docker, select a saved episode and train its seven follower joint trajectories.
+
+```bash
+cd src/wam_teleop
+python3 -m policy.train_dmp episodes/EPISODE_ID \
+  --output episodes/EPISODE_ID/follower_dmp.npz
+```
+
+The trainer uses the follower's sample timestamps and joint positions. The model stores the demonstrated start and goal, nominal duration, and basis weights. Use `--start` and `--end` in seconds to crop a single movement. Pass multiple episodes of the same movement to fit a shared model. The printed joint rollout RMSE is an offline fit against the training data.
+
+## Run a follower DMP
+
+Rebuild the package and stop any existing follower process. Source the rebuilt ROS 2 overlay in both Docker terminals. From the workspace root, start the follower in policy mode in one terminal:
+
+```bash
+source src/wam_teleop/scripts/setup_follower.sh
+ROS_LOCALHOST_ONLY=1 ros2 run wam_teleop follower --ros-args -p policy_mode:=true
+```
+
+In the other terminal, start the policy with the model you trained:
+
+```bash
+cd src/wam_teleop
+ROS_LOCALHOST_ONLY=1 python3 -m policy.run_policy episodes/EPISODE_ID/follower_dmp.npz
+```
+
+With the pendant Active, enter `g` in the follower terminal to move to the recorded start pose. Once that move completes, enter `p` to arm and start the rollout. Enter `s` to disarm and hold position. This mode uses the follower alone.
+
+Python evaluates the DMP at 100 Hz and executes at one-quarter demonstration speed by default. The follower interpolates joint targets in the nominal 500 Hz control loop. It disarms and holds if targets time out or exceed the configured joint and tracking limits. The `policy` section of `teleop_config.yaml` configures the C++ limits. The policy controls the arm joints; the gripper can be set before starting the rollout.
+
+## Compare communication workers
+
+The standard launch uses one worker per arm to publish state and run subscription callbacks. To use separate send and receive workers, restart both arm nodes with the startup parameter `split_transport` set to `true`.
+
+```bash
+docker exec -it wam-teleop-ros2 wam-teleop leader --ros-args -p split_transport:=true
+docker exec -it wam-teleop-ros2 wam-teleop follower --ros-args -p split_transport:=true
+```
+
+Use the same round-trip latency command below for both modes. Each arm logs its transport mode at startup. Both modes use the same topics, QoS, and Barrett control loop.
+
 ## Round-trip latency
 
 Rebuild the package and restart both arm nodes together after updating the message definition. From a terminal that has sourced the package's install overlay, run this while both nodes are publishing.

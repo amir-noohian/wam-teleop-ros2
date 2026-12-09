@@ -18,36 +18,89 @@ RosTeleopLink::RosTeleopLink(Role role)
     const bool leader = role == Role::leader;
     const auto qos = rclcpp::SensorDataQoS().keep_last(1);
     publisher = node->create_publisher<ArmState>(leader ? "leader/state" : "follower/state", qos);
-    subscriber = node->create_subscription<ArmState>(
-        leader ? "follower/state" : "leader/state", qos,
-        [this](const ArmState& state) { receive(state); });
+
+    rcl_interfaces::msg::ParameterDescriptor mode;
+    mode.read_only = true;
+    if (!leader && node->declare_parameter("policy_mode", false, mode)) {
+        policy_publisher = node->create_publisher<PolicyState>("follower/policy/state", qos);
+        policy_subscriber = node->create_subscription<PolicyTarget>(
+            "follower/policy/target", qos, [this](const PolicyTarget& target) { receivePolicyTarget(target); });
+        RCLCPP_INFO(node->get_logger(), "Follower policy mode enabled");
+    } else {
+        subscriber = node->create_subscription<ArmState>(
+            leader ? "follower/state" : "leader/state", qos,
+            [this](const ArmState& state) { receive(state); });
+    }
     executor.add_node(node);
-    worker = std::thread(&RosTeleopLink::run, this);
+
+    mode.description = "Run publishing and subscription callbacks on separate threads";
+    const bool split_transport = node->declare_parameter("split_transport", false, mode);
+    RCLCPP_INFO(node->get_logger(), "Teleop transport mode: %s",
+                split_transport ? "split send and receive workers" : "combined worker");
+
+    send_thread = std::thread(&RosTeleopLink::runSender, this, !split_transport);
+    if (split_transport) {
+        try {
+            receive_thread = std::thread(&RosTeleopLink::runReceiver, this);
+        } catch (...) {
+            requestStop();
+            send_thread.join();
+            throw;
+        }
+    }
 }
 
 RosTeleopLink::~RosTeleopLink() {
-    {
-        std::lock_guard<std::mutex> lock(send_mutex);
-        stopping = true;
+    requestStop();
+    send_thread.join();
+    if (receive_thread.joinable()) {
+        receive_thread.join();
     }
-    ready.notify_one();
-    worker.join();
 }
 
-void RosTeleopLink::send(const ArmState& state, const std::optional<Received>& peer) {
+void RosTeleopLink::requestStop() {
+    {
+        std::lock_guard<std::mutex> lock(send_mutex);
+        stopping.store(true);
+    }
+    ready.notify_one();
+}
+
+void RosTeleopLink::send(const ArmState& state, const std::optional<Received>& peer, uint64_t policy_session) {
     {
         std::unique_lock<std::mutex> lock(send_mutex, std::try_to_lock);
         if (!lock.owns_lock()) {
             return;
         }
-        pending = state;
+        pending = Outgoing{state, policy_session};
         if (peer) {
-            pending->echoed_sample_time_ns = peer->state.sample_time_ns;
-            pending->round_trip_sample_time_ns = peer->round_trip_sample_time_ns;
-            pending->round_trip_ns = peer->round_trip_ns;
+            pending->state.echoed_sample_time_ns = peer->state.sample_time_ns;
+            pending->state.round_trip_sample_time_ns = peer->round_trip_sample_time_ns;
+            pending->state.round_trip_ns = peer->round_trip_ns;
         }
     }
     ready.notify_one();
+}
+
+std::optional<PolicyTarget> RosTeleopLink::latestPolicyTarget(bool start) {
+    std::unique_lock<std::mutex> lock(receive_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return std::nullopt;
+    }
+    return start ? policy_start : policy_target;
+}
+
+void RosTeleopLink::receivePolicyTarget(const PolicyTarget& target) {
+    const auto now = std::chrono::steady_clock::now().time_since_epoch();
+    const auto now_ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+    if (target.state_time_ns == 0 || target.state_time_ns > now_ns) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(receive_mutex);
+    auto& latest_target = target.session == 0 ? policy_start : policy_target;
+    if (!latest_target || target.state_time_ns > latest_target->state_time_ns) {
+        latest_target = target;
+    }
 }
 
 std::optional<RosTeleopLink::Received> RosTeleopLink::latest() {
@@ -87,24 +140,47 @@ void RosTeleopLink::receive(const ArmState& state) {
     incoming = received;
 }
 
-void RosTeleopLink::run() {
+void RosTeleopLink::runSender(bool spin_callbacks) {
     try {
         while (rclcpp::ok()) {
-            std::optional<ArmState> outgoing;
+            std::optional<Outgoing> outgoing;
             {
                 std::unique_lock<std::mutex> lock(send_mutex);
-                ready.wait_for(lock, 2ms, [this] { return stopping || pending.has_value(); });
-                if (stopping) {
+                ready.wait_for(lock, 2ms, [this] { return stopping.load() || pending.has_value(); });
+                if (stopping.load()) {
                     return;
                 }
                 outgoing.swap(pending);
             }
             if (outgoing) {
-                publisher->publish(*outgoing);
+                publisher->publish(outgoing->state);
+                if (policy_publisher) {
+                    PolicyState state;
+                    state.sample_time_ns = outgoing->state.sample_time_ns;
+                    state.session = outgoing->policy_session;
+                    state.joint_position = outgoing->state.joint_position;
+                    state.joint_velocity = outgoing->state.joint_velocity;
+                    policy_publisher->publish(state);
+                }
             }
-            executor.spin_some(1ms);
+            if (spin_callbacks) {
+                executor.spin_some(1ms);
+            }
         }
     } catch (const std::exception& error) {
-        RCLCPP_ERROR(node->get_logger(), "Teleop transport stopped: %s", error.what());
+        requestStop();
+        RCLCPP_ERROR(node->get_logger(), "Teleop send worker stopped: %s", error.what());
+    }
+}
+
+void RosTeleopLink::runReceiver() {
+    try {
+        while (rclcpp::ok() && !stopping.load()) {
+            // Incoming work wakes the executor immediately. The timeout lets it check shutdown.
+            executor.spin_once(2ms);
+        }
+    } catch (const std::exception& error) {
+        requestStop();
+        RCLCPP_ERROR(node->get_logger(), "Teleop receive worker stopped: %s", error.what());
     }
 }

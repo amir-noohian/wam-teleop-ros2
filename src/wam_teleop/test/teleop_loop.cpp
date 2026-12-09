@@ -68,6 +68,76 @@ void waitFor(Predicate predicate, Tick tick, const char* error) {
     throw std::runtime_error(error);
 }
 
+void testPolicy(SimulatedArm& slax, Follower<7>& follower) {
+    auto node = rclcpp::Node::make_shared("policy_test");
+    rclcpp::executors::SingleThreadedExecutor executor;
+    executor.add_node(node);
+    auto qos = rclcpp::SensorDataQoS().keep_last(1);
+    auto publisher = node->create_publisher<PolicyTarget>("/wam/follower/policy/target", qos);
+    PolicyState state;
+    auto subscription = node->create_subscription<PolicyState>(
+        "/wam/follower/policy/state", qos, [&](const PolicyState& received) { state = received; });
+
+    const auto tick = [&] {
+        slax.controller.runExecutionCycle();
+        std::this_thread::sleep_for(2ms);
+        executor.spin_some();
+    };
+    const auto send = [&](uint64_t session, double joint) {
+        PolicyTarget target;
+        target.session = session;
+        target.state_time_ns = state.sample_time_ns;
+        target.joint_position[1] = joint;
+        publisher->publish(target);
+        tick();
+    };
+
+    waitFor([&] { return state.sample_time_ns > 0; }, tick, "No follower policy state");
+    if (state.session != 0 || follower.tryLink() || follower.armPolicy() != PolicyArmResult::start_unavailable) {
+        throw std::runtime_error("Policy mode accepted tracking without a valid start pose");
+    }
+    waitFor([&] { return follower.policyStartPosition().has_value(); },
+        [&] { send(0, 0.40); }, "No advertised start pose reached the follower");
+    slax.velocity.setValue(jv_type(0.08));
+    tick();
+    if (follower.armPolicy() != PolicyArmResult::moving) {
+        throw std::runtime_error("Follower armed while moving");
+    }
+    slax.velocity.setValue(jv_type(0.0));
+    tick();
+    if (follower.armPolicy() != PolicyArmResult::armed) {
+        throw std::runtime_error("Follower failed to arm at the start pose");
+    }
+    slax.track(follower.theirJPOutput);
+    waitFor([&] { return state.session != 0; }, tick, "No armed session advertised");
+
+    for (int i = 0; i < 5; ++i) send(state.session + 1, 0.45);
+    if (!near(slax.reference.position[1], 0.40)) {
+        throw std::runtime_error("Follower applied a target from another session");
+    }
+    const auto session = state.session;
+    send(session, 0.45);
+    waitFor([&] { return slax.reference.position[1] > 0.401; }, tick, "Policy reference did not advance");
+    if (slax.reference.position[1] > 0.42) {
+        throw std::runtime_error("Follower skipped policy interpolation");
+    }
+    waitFor([&] { return state.session == 0; }, tick, "Follower did not disarm on target timeout");
+    tick();
+    if (!near(slax.reference.position[1], 0.40)) {
+        throw std::runtime_error("Follower did not hold its measured position");
+    }
+    waitFor([&] { return follower.policyStartPosition().has_value(); },
+        [&] { send(0, 0.40); }, "No fresh start pose reached the follower");
+    if (follower.armPolicy() != PolicyArmResult::armed) throw std::runtime_error("Follower failed to re-arm");
+    waitFor([&] { return state.session != 0; }, tick, "No new session advertised");
+    send(state.session, 0.8);
+    for (int i = 0; i < 8; ++i) tick();
+    if (state.session != 0 || !near(slax.reference.position[1], 0.40)) {
+        throw std::runtime_error("Follower moved after rejecting the excessive step");
+    }
+    std::cout << "Follower policy required arming, interpolated valid targets, and held after unsafe or stale targets.\n";
+}
+
 int main(int argc, char** argv) {
     RosRuntime ros(argc, argv);
     TeleopConfig config{};
@@ -77,12 +147,16 @@ int main(int argc, char** argv) {
     config.sync_mapping.offsets[1] = 0.1;
 
     SimulatedArm zeus(0.10), slax(0.40);
-    Leader<7> leader(&zeus.controller, config);
     Follower<7> follower(&slax.controller, nullptr, config);
-    zeus.connectInputs(leader);
     slax.connectInputs(follower);
-    connect(zeus.torque.output, leader.filteredHumanTorqueIn);
     connect(slax.torque.output, follower.filteredEnvironmentTorqueIn);
+    if (follower.policyEnabled()) {
+        testPolicy(slax, follower);
+        return 0;
+    }
+    Leader<7> leader(&zeus.controller, config);
+    zeus.connectInputs(leader);
+    connect(zeus.torque.output, leader.filteredHumanTorqueIn);
 
     auto observer = rclcpp::Node::make_shared("teleop_test_observer");
     rclcpp::executors::SingleThreadedExecutor executor;

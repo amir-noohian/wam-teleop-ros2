@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 #include <string>
@@ -29,10 +30,19 @@ struct GripperConfig {
     int force;
 };
 
+struct PolicyConfig {
+    int timeout_ms = 100;
+    double max_speed_rad_s = 0.5;
+    double max_error_rad = 0.15;
+    std::array<double, 7> min_joint_rad{{-2.6, -2.0, -2.8, -0.9, -4.76, -1.6, -3.0}};
+    std::array<double, 7> max_joint_rad{{ 2.6,  2.0,  2.8,  3.1,  1.24,  1.6,  3.0}};
+};
+
 struct TeleopConfig {
     SyncMapping sync_mapping;
     RobotTeleopConfig leader, follower;
     GripperConfig gripper;
+    PolicyConfig policy;
 };
 
 namespace YAML {
@@ -90,6 +100,24 @@ template<> struct convert<TeleopConfig> {
         c.leader = node["leader"].as<RobotTeleopConfig>();
         c.follower = node["follower"].as<RobotTeleopConfig>();
         c.gripper = node["gripper"].as<GripperConfig>();
+        if (const auto policy = node["policy"]) {
+            auto& p = c.policy;
+            p.timeout_ms = policy["timeout_ms"].as<int>(p.timeout_ms);
+            p.max_speed_rad_s = policy["max_speed_rad_s"].as<double>(p.max_speed_rad_s);
+            p.max_error_rad = policy["max_error_rad"].as<double>(p.max_error_rad);
+            p.min_joint_rad = policy["min_joint_rad"].as<std::array<double, 7>>(p.min_joint_rad);
+            p.max_joint_rad = policy["max_joint_rad"].as<std::array<double, 7>>(p.max_joint_rad);
+            if (p.timeout_ms <= 0 || !std::isfinite(p.max_speed_rad_s) || p.max_speed_rad_s <= 0 ||
+                !std::isfinite(p.max_error_rad) || p.max_error_rad <= 0) {
+                return false;
+            }
+            for (size_t joint = 0; joint < p.min_joint_rad.size(); ++joint) {
+                if (!std::isfinite(p.min_joint_rad[joint]) || !std::isfinite(p.max_joint_rad[joint]) ||
+                    p.min_joint_rad[joint] >= p.max_joint_rad[joint]) {
+                    return false;
+                }
+            }
+        }
         return true;
     }
 };

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WAM episode viewer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c121a;
+      --panel: #131d28;
+      --line: #2a3949;
+      --text: #edf3f9;
+      --muted: #abbccc;
+      --blue: #75c5ff;
+      --amber: #ffc877;
+      font: 15px/1.45 system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); }
+    main { max-width: 1500px; margin: auto; padding: clamp(16px, 4vw, 44px); }
+    header { margin-bottom: 24px; }
+    h1 { margin: 0; font-size: clamp(1.7rem, 4vw, 2.7rem); font-weight: 650; }
+    #episodeName { color: var(--muted); font: .85rem ui-monospace, monospace; overflow-wrap: anywhere; }
+    .stats { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 14px 0 0; }
+    .stats div { display: flex; gap: 8px; align-items: baseline; }
+    dt, .muted { color: var(--muted); }
+    dd { margin: 0; font-variant-numeric: tabular-nums; }
+    .layout { display: grid; grid-template-columns: 1.1fr 1fr; gap: 16px; align-items: start; }
+    .layout.state-only { grid-template-columns: 1fr; }
+    .panel { min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+    .camera { overflow: hidden; }
+    .screen { aspect-ratio: 8 / 5; background: #080d13; display: grid; place-items: center; }
+    .screen img { width: 100%; height: 100%; object-fit: contain; min-height: 0; }
+    .controls { padding: 16px; display: grid; gap: 12px; }
+    .toolbar, .chart-header, .legend { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .toolbar output { margin-left: auto; font-variant-numeric: tabular-nums; }
+    #timeline { width: 100%; margin: 0; accent-color: var(--blue); }
+    button, select {
+      font: inherit; color: var(--text); background: #1c2a38;
+      border: 1px solid #475b70; border-radius: 7px; padding: 5px 10px;
+    }
+    button { cursor: pointer; }
+    button:disabled { opacity: .45; cursor: default; }
+    #play { color: #0c1720; background: var(--blue); border-color: var(--blue); min-width: 74px; }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    .readings { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: .88rem; }
+    .plots { display: grid; gap: 14px; }
+    .plot { padding: 14px; }
+    .chart-header { justify-content: space-between; align-items: baseline; }
+    h2 { font-size: 1rem; margin: 0; }
+    .chart-selects { display: flex; gap: 8px; flex-wrap: wrap; }
+    label { color: var(--muted); font-size: .84rem; }
+    .legend { font-size: .86rem; margin: 8px 0; }
+    .key::before { content: ""; display: inline-block; width: 18px; margin-right: 6px; vertical-align: .24em; border-top: 2px solid var(--blue); }
+    .key.orange::before { border-color: var(--amber); border-top-style: dashed; }
+    .graph { position: relative; }
+    canvas { display: block; width: 100%; height: 188px; cursor: crosshair; }
+    .cursor { position: absolute; width: 1px; top: 12px; bottom: 34px; background: white; pointer-events: none; opacity: .8; }
+    .gripper-values { font-size: .88rem; min-height: 1.4em; }
+    #status { margin: 12px 0; }
+    [hidden] { display: none !important; }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+  </style>
+  <script src="/viewer.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1 id="task">WAM episode viewer</h1>
+    <div id="episodeName"></div>
+    <dl class="stats" id="stats" hidden>
+      <div><dt>Duration</dt><dd id="duration"></dd></div>
+      <div><dt>Leader samples</dt><dd id="leaderSamples"></dd></div>
+      <div><dt>Follower samples</dt><dd id="followerSamples"></dd></div>
+      <div id="frameStats"><dt>Frames matched</dt><dd id="matches"></dd></div>
+      <div id="skewStats"><dt>Max matched follower state age</dt><dd id="skew"></dd></div>
+    </dl>
+  </header>
+  <p id="status" role="status">Loading episode…</p>
+  <div class="layout" id="viewer" hidden>
+    <section class="panel camera" aria-label="Episode playback">
+      <div class="screen" id="cameraScreen"><img id="camera" alt="Recorded camera frame"></div>
+      <div class="controls">
+        <div class="toolbar">
+          <button id="previous" aria-label="Previous frame">‹</button>
+          <button id="play">Play</button>
+          <button id="next" aria-label="Next frame">›</button>
+          <output id="timecode"></output>
+        </div>
+        <input id="timeline" type="range" min="0" value="0" step="1" aria-label="Camera frame">
+        <div class="readings muted"><span id="sampleNumber"></span><span id="alignment"></span><span id="imageStatus" role="status"></span></div>
+      </div>
+    </section>
+    <div class="plots">
+      <section class="panel plot" aria-labelledby="jointsHeading">
+        <div class="chart-header">
+          <h2 id="jointsHeading">Arm motion</h2>
+          <div class="chart-selects">
+            <label>Joint <select id="joint">
+              <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option>
+            </select></label>
+            <label>Signal <select id="signal">
+              <option value="jp">Position</option><option value="jv">Velocity</option>
+            </select></label>
+          </div>
+        </div>
+        <div class="legend"><span class="key">Leader</span><span class="key orange">Follower</span></div>
+        <div class="graph">
+          <canvas id="arms" aria-label="Leader and follower joint values over recorded time"></canvas>
+          <span class="cursor" aria-hidden="true"></span>
+        </div>
+        <div class="readings muted" id="armValues"></div>
+      </section>
+      <section class="panel plot" aria-labelledby="gripperHeading">
+        <h2 id="gripperHeading">Gripper</h2>
+        <div class="legend"><span class="key">Position (0–1)</span><span class="key orange">Command (−1 open, +1 close)</span></div>
+        <div class="graph">
+          <canvas id="gripper" aria-label="Gripper position and open or close command over recorded time"></canvas>
+          <span class="cursor" aria-hidden="true"></span>
+        </div>
+        <div class="gripper-values muted" id="gripperValues"></div>
+      </section>
+    </div>
+  </div>
+</main>
+</body>
+</html>

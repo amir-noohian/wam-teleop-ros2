@@ -163,7 +163,9 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
 
         switch (line.empty() ? '\0' : line.front()) {
         case 'l':
-            if (follower.isLinked()) {
+            if (follower.policyEnabled()) {
+                printf("Restart without policy_mode to link the arms.\n");
+            } else if (follower.isLinked()) {
                 follower.unlink();
                 printf("unlinked");
             } else {
@@ -181,6 +183,68 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
                 printf("Link requested. Both arms must confirm before position following starts.\n");
             }
 
+            break;
+
+        case 'g': {
+            if (pm.getSafetyModule()->getMode() != SafetyModule::ACTIVE) {
+                printf("Set the pendant to Active before moving to the policy start.\n");
+                break;
+            }
+            const auto start = follower.policyStartPosition();
+            if (!start) {
+                printf("Start pose unavailable. Check policy mode, the runner, and joint limits.\n");
+                break;
+            }
+            const jp_type current = wam.getJointPositions();
+            if (!current.allFinite()) {
+                printf("Current joint position unavailable.\n");
+                break;
+            }
+            if ((current - *start).cwiseAbs().maxCoeff() > 0.001) {
+                wam.moveTo(current, *start, true, std::min(0.5, config.policy.max_speed_rad_s), 0.5);
+            }
+            printf("At the policy start pose. Press 'p' to run the policy.\n");
+            break;
+        }
+
+        case 'p':
+            if (pm.getSafetyModule()->getMode() != SafetyModule::ACTIVE) {
+                printf("Set the pendant to Active before arming the policy.\n");
+                break;
+            }
+            switch (follower.armPolicy()) {
+            case PolicyArmResult::armed:
+                wam.trackReferenceSignal(follower.theirJPOutput);
+                printf("Policy armed. Press 's' to disarm and hold.\n");
+                break;
+            case PolicyArmResult::disabled:
+                printf("Start the follower with policy_mode:=true to run the policy.\n");
+                break;
+            case PolicyArmResult::already_armed:
+                printf("Policy already armed. Press 's' to disarm.\n");
+                break;
+            case PolicyArmResult::start_unavailable:
+                printf("No recent valid start pose. Check that the Python runner is still publishing.\n");
+                break;
+            case PolicyArmResult::invalid_feedback:
+                printf("Follower joint position or velocity feedback is unavailable.\n");
+                break;
+            case PolicyArmResult::outside_limits:
+                printf("Measured follower position is outside the configured policy joint limits.\n");
+                break;
+            case PolicyArmResult::away_from_start:
+                printf("Follower is more than 0.03 rad from the start on at least one joint. Press 'g'.\n");
+                break;
+            case PolicyArmResult::moving:
+                printf("A joint is moving faster than 0.05 rad/s. Let the arm settle and press 'p' again.\n");
+                break;
+            }
+            break;
+
+        case 's':
+            if (follower.disarmPolicy()) {
+                printf("Policy disarmed. Holding the current joint position.\n");
+            }
             break;
 
         case 't':
@@ -243,7 +307,13 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
 
         default:
             printf("\n");
-            printf("    'l'  start/stop teleop linking. press enter for both robots after they are in linking position\n");
+            if (follower.policyEnabled()) {
+                printf("    'g' move to the policy start pose\n");
+                printf("    'p' arm and run the policy\n");
+                printf("    's' disarm and hold position\n");
+            } else {
+                printf("    'l'  start/stop teleop linking. press enter for both robots after they are in linking position\n");
+            }
             printf("    't'  tune control gains\n");
             printf("    'x'  exit\n");
             printf("\n");
@@ -252,6 +322,7 @@ static int runTeleop(int argc, char** argv, ProductManager& pm, systems::Wam<7>&
         }
     }
 
+    follower.disarmPolicy();
     follower.unlink();
 
     pm.getSafetyModule()->waitForMode(SafetyModule::IDLE);
